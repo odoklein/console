@@ -5,6 +5,7 @@ import { html } from 'hono/html';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createAgency, getAgency, listAgencies, readState, updateAgency, type Agency, type LogoUpload, type StoredConfig } from '../agencies.ts';
 import { openAlerts, recentAlerts } from '../alerts.ts';
+import { buildLogs, buildLogTail, buildNote, buildRollout, defaultAgencyIds, dismissBuild, fleetVersion, getBuild, imageRefs, listBuilds, startBuild, watchPass, type Build } from '../builds.ts';
 import {
   audit,
   checkPassword,
@@ -46,6 +47,7 @@ import { fleetPage, fleetUpgradePage } from './views/fleet.ts';
 import { dateTime, JOB_KIND, JOB_STATUS } from './views/format.ts';
 import type { Chrome } from './views/layout.ts';
 import { alertsPage, auditCsv, auditPage, AUDIT_FAMILIES, jobPage, platformPage, teamPage, type AuditFilters, type AuditRow, type Invite } from './views/misc.ts';
+import { BUILD_STATUS, buildBanner, buildPage, ITEM_STATE, ROLLOUT_STATUS, versionsPage } from './views/versions.ts';
 import { wizardPage, type WizardValues } from './views/wizard.ts';
 
 type Vars = { operator: Operator; session: Session; token: string; csrf: string };
@@ -55,7 +57,7 @@ export type AppOptions = { p: Platform; secureCookies: boolean; onJobQueued?: ()
 
 const COOKIE = 'console_session';
 const PUBLIC_DIR = new URL('../../public/', import.meta.url);
-const STATIC: Record<string, string> = { 'app.css': 'text/css', 'common.js': 'text/javascript', 'job.js': 'text/javascript', 'wizard.js': 'text/javascript' };
+const STATIC: Record<string, string> = { 'app.css': 'text/css', 'common.js': 'text/javascript', 'job.js': 'text/javascript', 'wizard.js': 'text/javascript', 'build.js': 'text/javascript' };
 const TAG = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
 const MAX_LOGO_BYTES = 1_048_576;
 
@@ -83,8 +85,11 @@ export function createApp(opts: AppOptions) {
 
   async function chrome(c: C, active?: Chrome['active']): Promise<Chrome> {
     const [n] = await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM alerts WHERE resolved_at IS NULL`;
+    const [v] = await sql<{ building: boolean | null; available: boolean | null }[]>`
+      SELECT bool_or(status IN ('queued', 'running')) AS building, bool_or(status = 'available') AS available FROM builds`;
     const op = c.get('operator');
-    return { operator: { name: op.name, email: op.email }, role: op.role, openAlerts: n?.n ?? 0, active, csrf: c.get('csrf') };
+    const newVersion = v?.building ? 'building' : v?.available ? 'available' : null;
+    return { operator: { name: op.name, email: op.email }, role: op.role, openAlerts: n?.n ?? 0, active, csrf: c.get('csrf'), newVersion };
   }
 
   async function forbidden(c: C, perm: Permission) {
@@ -240,7 +245,15 @@ export function createApp(opts: AppOptions) {
     const running = await sql<{ agencyId: string; kind: JobKind }[]>`SELECT DISTINCT ON (agency_id) agency_id, kind FROM jobs WHERE status IN ('running', 'queued') ORDER BY agency_id, created_at`;
     const versions = [...new Set(agencies.filter((a) => (a.status === 'active' || a.status === 'suspended') && a.imageTag).map((a) => a.imageTag!))];
     const now = new Date();
-    return c.html(fleetPage({ agencies, chrome: await chrome(c), now, runningJobs: new Map(running.map((r) => [r.agencyId, JOB_KIND[r.kind]])), versions, rollout: await rolloutForFleet(p, now) }));
+    const ch = await chrome(c);
+    const note = await buildNote(p, now);
+    let versionNote = null;
+    if (note) {
+      const ids = defaultAgencyIds(agencies, note.build.tag);
+      const names = ids.map((id) => agencies.find((a) => a.id === id)!.name);
+      versionNote = buildBanner(note, ch, now, { agencyIds: ids, names });
+    }
+    return c.html(fleetPage({ agencies, chrome: ch, now, runningJobs: new Map(running.map((r) => [r.agencyId, JOB_KIND[r.kind]])), versions, rollout: await rolloutForFleet(p, now), versionNote }));
   });
 
   app.get('/fleet/upgrade', need('agency.upgrade'), async (c) => c.html(fleetUpgradePage({ chrome: await chrome(c), agencies: await listAgencies(sql), defaultTag: p.settings.defaultTag })));
@@ -268,6 +281,108 @@ export function createApp(opts: AppOptions) {
     if (!r) return c.notFound();
     if (await stopRollout(p, r.id)) await audit(sql, { operatorId: c.get('operator').id, action: 'rollout.stop', detail: { tag: r.tag, rolloutId: r.id }, ip: ipOf(c) });
     return c.redirect('/');
+  });
+
+  // ---------- new CRM versions: build on the server, then roll out (src/builds.ts) ----------
+
+  const CHECKED: Record<string, string> = {
+    none: 'Pas de nouveau commit depuis la dernière version vue.',
+    error: 'GitHub ne répond pas (ou la limite d’appels est atteinte : ajoutez GITHUB_TOKEN). Réessayez dans quelques minutes.',
+  };
+
+  app.get('/versions', async (c) => {
+    return c.html(
+      versionsPage({
+        chrome: await chrome(c, 'versions'),
+        builds: await listBuilds(sql),
+        now: new Date(),
+        fleetVersion: await fleetVersion(p),
+        branch: p.settings.crmBranch ?? 'main',
+        watching: (p.settings.crmWatchMinutes ?? 0) > 0,
+        flash: CHECKED[c.req.query('checked') ?? ''],
+      }),
+    );
+  });
+
+  app.post('/versions/check', need('release.manage'), async (c) => {
+    try {
+      const b = await watchPass(p, new Date(), { force: true });
+      await audit(sql, { operatorId: c.get('operator').id, action: 'build.check', detail: { found: b?.tag ?? null }, ip: ipOf(c) });
+      return c.redirect(b ? `/versions/${b.id}` : '/versions?checked=none');
+    } catch (err) {
+      log.warn('builds.check_failed', { error: String(err) });
+      return c.redirect('/versions?checked=error');
+    }
+  });
+
+  async function renderBuild(c: C, b: Build, error?: string) {
+    const agencies = await listAgencies(sql);
+    return c.html(
+      buildPage({
+        chrome: await chrome(c, 'versions'),
+        build: b,
+        now: new Date(),
+        agencies,
+        defaultIds: defaultAgencyIds(agencies, b.tag),
+        rollout: await buildRollout(p, b),
+        logs: await buildLogTail(sql, b.id),
+        refs: imageRefs(p, b.tag),
+        error,
+      }),
+      error ? 400 : 200,
+    );
+  }
+
+  app.get('/versions/:id', async (c) => {
+    const b = await getBuild(sql, c.req.param('id'));
+    return b ? renderBuild(c, b) : c.notFound();
+  });
+
+  // "Reconstruire et déployer" (mode=deploy, the agencies in order) or "Construire seulement" (mode=build).
+  app.post('/versions/:id/build', need('release.manage'), async (c) => {
+    const b = await getBuild(sql, c.req.param('id'));
+    if (!b) return c.notFound();
+    const body = await c.req.parseBody({ all: true });
+    const deploy = str(body.mode) !== 'build';
+    if (deploy && !can(c.get('operator').role, 'agency.upgrade')) return forbidden(c, 'agency.upgrade');
+    const live = new Set((await listAgencies(sql)).filter((a) => a.status === 'active' || a.status === 'suspended').map((a) => a.id));
+    // The order the boxes were ticked in the page (the default order), the "commencer par" agency first.
+    const ids = [...new Set(([] as unknown[]).concat(body.agency ?? []).map(String))].filter((id) => live.has(id));
+    const first = str(body.first);
+    if (first && ids.includes(first)) ids.unshift(...ids.splice(ids.indexOf(first), 1));
+    if (deploy && !ids.length) return renderBuild(c, b, 'Cochez au moins une agence, ou choisissez « Construire seulement ».');
+    const started = await startBuild(p, { buildId: b.id, agencyIds: deploy ? ids : [], createdBy: c.get('operator').id });
+    if ('error' in started) return renderBuild(c, b, started.error);
+    await audit(sql, { operatorId: c.get('operator').id, action: deploy ? 'build.start' : 'build.only', detail: { tag: b.tag, agencies: deploy ? ids.length : 0, buildId: b.id }, ip: ipOf(c) });
+    kick();
+    return c.redirect(`/versions/${b.id}`);
+  });
+
+  app.post('/versions/:id/dismiss', need('release.manage'), async (c) => {
+    const b = await getBuild(sql, c.req.param('id'));
+    if (!b) return c.notFound();
+    if (await dismissBuild(sql, b.id)) await audit(sql, { operatorId: c.get('operator').id, action: 'build.dismiss', detail: { tag: b.tag, buildId: b.id }, ip: ipOf(c) });
+    return c.redirect('/versions');
+  });
+
+  app.get('/versions/:id/poll', async (c) => {
+    const b = await getBuild(sql, c.req.param('id'));
+    if (!b) return c.json({ error: 'not_found' }, 404);
+    const after = Number(c.req.query('after') ?? 0) || 0;
+    const r = await buildRollout(p, b);
+    return c.json({
+      status: b.status,
+      statusPill: BUILD_STATUS[b.status],
+      steps: b.steps,
+      error: b.error,
+      logs: (await buildLogs(sql, b.id, after)).map((l) => ({ id: Number(l.id), at: l.at, line: l.line })),
+      rollout: r && {
+        status: { key: r.rollout.status, ...ROLLOUT_STATUS[r.rollout.status] },
+        error: r.rollout.error,
+        done: r.items.filter((i) => i.state === 'succeeded').length,
+        items: r.items.map((i) => ({ name: i.name, jobId: i.jobId, state: { key: i.state, ...ITEM_STATE[i.state] }, steps: i.steps })),
+      },
+    });
   });
 
   // ---------- wizard ----------

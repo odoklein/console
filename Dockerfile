@@ -1,10 +1,11 @@
 # Console agences. Node 24 runs the TypeScript sources directly: no build step.
 # The image also carries the tools the operations shell out to:
-#   pg_dump / pg_restore (backups, restores, drills), docker CLI (migrate image), mc (MinIO scoped keys).
+#   pg_dump / pg_restore (backups, restores, drills), docker CLI (migrate image), mc (MinIO scoped keys),
+#   docker buildx (CRM image builds on the host's capped builder, src/builds.ts).
 FROM node:24-alpine
 
 # minio-client comes from Alpine (installed as mcli): dl.min.io stopped serving the mc binary (HTTP 410).
-RUN apk add --no-cache postgresql17-client docker-cli ca-certificates wget minio-client \
+RUN apk add --no-cache postgresql17-client docker-cli docker-cli-buildx ca-certificates wget minio-client \
  && ln -s /usr/bin/mcli /usr/local/bin/mc
 
 WORKDIR /app

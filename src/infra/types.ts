@@ -52,6 +52,15 @@ export type Infra = {
   /** GitHub (read only): the commits between two tags, to draft release notes. Absent = notes are written by hand. */
   github?: {
     compare(base: string, head: string): Promise<GitCommit[]>;
+    /** The newest commit of a branch (the watcher of new CRM versions). */
+    head(branch: string): Promise<GitCommit>;
+  };
+  /** Builds the CRM images on this server (docker buildx, capped builder) into the registry the agencies pull from. */
+  builder?: {
+    /** Whether the Docker daemon can pull this image (`docker pull`: the same path the migrate step and Dokploy take). */
+    has(ref: string): Promise<boolean>;
+    /** Builds one target of the CRM at `sha` and pushes it as `ref`. Streams the build output line by line. */
+    build(input: { sha: string; tag: string; ref: string; target?: string }, onLine: (line: string) => void): Promise<void>;
   };
   /** Plain HTTP GET (export download before the copy to the platform bucket). */
   download(url: string): Promise<Readable>;

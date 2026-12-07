@@ -49,8 +49,18 @@ export function makeFleet() {
     envKeys: new Set<string>(),
     lastEnv: '',
   };
-  /** Commits GitHub returns for `base...head`. */
-  const github = { commits: new Map<string, import('../src/infra/types.ts').GitCommit[]>() };
+  /** Commits GitHub returns for `base...head`, and the head of each branch. */
+  const github = {
+    commits: new Map<string, import('../src/infra/types.ts').GitCommit[]>(),
+    heads: new Map<string, import('../src/infra/types.ts').GitCommit>(),
+    calls: 0,
+  };
+  /** Images in the registry; builds push to it. failTargets: targets whose next build fails. */
+  const builder = {
+    images: new Set<string>(),
+    builds: [] as { ref: string; target?: string; sha: string }[],
+    failTargets: new Set<string>(),
+  };
   const invites: { to: string; url: string }[] = [];
   const alerts: string[] = [];
   let clock = Date.parse('2026-10-26T10:00:00Z');
@@ -238,7 +248,31 @@ export function makeFleet() {
       writeRoute: async (slug, content) => (routes.set(slug, content), `/dyn/agency-${slug}.yml`),
       removeRoute: async (slug) => void routes.delete(slug),
     },
-    github: { compare: async (base, head) => (github.commits.get(`${base}...${head}`) ?? []) },
+    github: {
+      compare: async (base, head) => (github.commits.get(`${base}...${head}`) ?? []),
+      head: async (branch) => {
+        github.calls++;
+        const c = github.heads.get(branch);
+        if (!c) throw new Error(`GitHub : HTTP 404 pour commits/${branch}`);
+        return c;
+      },
+    },
+    builder: {
+      has: async (ref) => builder.images.has(ref),
+      build: async (input, onLine) => {
+        const target = input.target ?? 'runtime';
+        builder.builds.push({ ref: input.ref, target: input.target, sha: input.sha });
+        onLine(`#1 [internal] load git source ${input.sha}`);
+        onLine(`#7 [${target} 3/5] RUN npm ci`);
+        if (builder.failTargets.has(target)) {
+          builder.failTargets.delete(target);
+          onLine('ERROR: failed to solve: process "/bin/sh -c npm run build" did not complete successfully: exit code: 1');
+          throw new Error('docker buildx a échoué (code 1) :\nERROR: failed to solve: npm run build exit code: 1');
+        }
+        onLine(`#9 pushing ${input.ref} done`);
+        builder.images.add(input.ref);
+      },
+    },
     download: async (url) => Readable.from([Buffer.from(`ZIP(${url})`)]),
     notify: {
       alert: async (subject) => (alerts.push(subject), true),
@@ -261,6 +295,7 @@ export function makeFleet() {
     routes,
     instance,
     github,
+    builder,
     invites,
     alerts,
     advance: (ms: number) => void (clock += ms),

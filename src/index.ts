@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { serve } from '@hono/node-server';
 import { deriveBackupKey } from './backup-crypto.ts';
+import { failInterruptedBuilds } from './builds.ts';
 import { loadConfig } from './config.ts';
 import { createSealer } from './crypto.ts';
 import { createDb } from './db.ts';
@@ -41,6 +42,8 @@ let scheduler: ReturnType<typeof startScheduler> | null = null;
 if (config.ROLE === 'all') {
   const interrupted = await failInterrupted(sql);
   if (interrupted) log.warn('jobs.interrupted', { count: interrupted });
+  const builds = await failInterruptedBuilds(sql);
+  if (builds) log.warn('builds.interrupted', { count: builds });
   await configureMcAlias(config);
   worker = startWorker(p, { concurrency: config.WORKER_CONCURRENCY });
   scheduler = startScheduler(p);
@@ -50,7 +53,7 @@ const server = serve(
   { fetch: createApp({ p, secureCookies: config.CONSOLE_URL.startsWith('https://'), onJobQueued: () => worker?.kick() }).fetch, port: config.PORT },
   (info) => log.info('http.listening', { port: info.port }),
 );
-log.info('boot', { role: config.ROLE, platform: config.PROVISION_PLATFORM_DOMAIN, defaultTag: config.PROVISION_DEFAULT_TAG, sharedKeys: Object.keys(shared).length });
+log.info('boot', { role: config.ROLE, platform: config.PROVISION_PLATFORM_DOMAIN, defaultTag: config.PROVISION_DEFAULT_TAG, sharedKeys: Object.keys(shared).length, crmBranch: config.CRM_BRANCH, builder: config.BUILD_BUILDER });
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {

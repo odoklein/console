@@ -73,7 +73,7 @@ function rolloutCard(r: { rollout: Rollout; items: RolloutItem[] }, chrome: Chro
   </section>`;
 }
 
-export function fleetPage(input: { agencies: Agency[]; chrome: Chrome; now: Date; runningJobs: Map<string, string>; versions: string[]; rollout?: { rollout: Rollout; items: RolloutItem[] } | null }): Html {
+export function fleetPage(input: { agencies: Agency[]; chrome: Chrome; now: Date; runningJobs: Map<string, string>; versions: string[]; rollout?: { rollout: Rollout; items: RolloutItem[] } | null; versionNote?: Html | null }): Html {
   const { agencies, now } = input;
   const live = agencies.filter((a) => a.status === 'active' || a.status === 'suspended');
   const down = live.filter((a) => a.healthOk === false).length;
@@ -89,6 +89,7 @@ export function fleetPage(input: { agencies: Agency[]; chrome: Chrome; now: Date
       </div>
     </header>
     ${agencies.length ? summary(agencies, live, now, input.versions) : ''}
+    ${input.versionNote ?? ''}
     ${input.rollout ? rolloutCard(input.rollout, input.chrome) : ''}
     ${agencies.length
       ? html`<div class="table-wrap">

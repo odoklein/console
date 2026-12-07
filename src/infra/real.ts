@@ -383,7 +383,13 @@ export function realInfra(config: Config): Infra {
     instance: realInstance(),
     dns: { resolveCname: (host) => dns.resolveCname(host), resolve4: (host) => dns.resolve4(host) },
     proxy: config.PROVISION_PROXY_DYNAMIC_DIR ? realProxy(config.PROVISION_PROXY_DYNAMIC_DIR) : undefined,
-    github: config.GITHUB_TOKEN ? realGithub(config.GITHUB_TOKEN, config.GITHUB_REPO) : undefined,
+    // The CRM repo is public: the token only raises GitHub's rate limit (60 → 5000 calls an hour).
+    github: realGithub(config.GITHUB_TOKEN, config.GITHUB_REPO),
+    builder: realBuilder({
+      builder: config.BUILD_BUILDER,
+      context: config.BUILD_CONTEXT ?? `https://github.com/${config.GITHUB_REPO}.git`,
+      timeoutMs: config.BUILD_TIMEOUT_MINUTES * 60_000,
+    }),
     async download(url) {
       const res = await fetch(url, { signal: AbortSignal.timeout(30 * 60_000) });
       if (!res.ok || !res.body) throw new Error(`téléchargement impossible: HTTP ${res.status}`);
@@ -403,18 +409,117 @@ export async function configureMcAlias(config: Config): Promise<void> {
   );
 }
 
-/** Read-only GitHub: the commits between two refs (tags or shas), newest last. */
-function realGithub(token: string, repo: string): NonNullable<Infra['github']> {
+/** Read-only GitHub: the commits between two refs (tags or shas), newest last; a branch's head. */
+function realGithub(token: string | undefined, repo: string): NonNullable<Infra['github']> {
+  const get = async (path: string) => {
+    const res = await fetch(`https://api.github.com/repos/${repo}/${path}`, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'agency-console',
+      },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!res.ok) throw new Error(`GitHub : HTTP ${res.status} pour ${path}${res.status === 403 || res.status === 429 ? ' (limite d’appels : ajoutez GITHUB_TOKEN)' : ''}`);
+    return res.json();
+  };
+  type ApiCommit = { sha: string; html_url: string; commit: { message: string; author?: { name?: string; date?: string } } };
+  const commit = (c: ApiCommit) => ({ sha: c.sha, message: c.commit.message, author: c.commit.author?.name ?? '', date: c.commit.author?.date ?? '', url: c.html_url });
   return {
     async compare(base, head) {
-      const url = `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'agency-console' },
-        signal: AbortSignal.timeout(30_000),
+      const json = (await get(`compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`)) as { commits?: ApiCommit[] };
+      return (json.commits ?? []).map(commit);
+    },
+    async head(branch) {
+      return commit((await get(`commits/${encodeURIComponent(branch)}`)) as ApiCommit);
+    },
+  };
+}
+
+// ---------- CRM image builds ----------
+
+/** Runs a command and hands every output line (stdout and stderr) to onLine; the error keeps the last lines. */
+function execLines(cmd: string, args: string[], onLine: (line: string) => void, timeoutMs: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const tail: string[] = [];
+    const feed = (stream: NodeJS.ReadableStream) => {
+      let rest = '';
+      stream.on('data', (d: Buffer) => {
+        const lines = (rest + d.toString()).split(/\r?\n/);
+        rest = lines.pop() ?? '';
+        for (const l of lines) push(l);
       });
-      if (!res.ok) throw new Error(`GitHub : HTTP ${res.status} pour ${base}...${head}`);
-      const json = (await res.json()) as { commits?: { sha: string; html_url: string; commit: { message: string; author?: { name?: string; date?: string } } }[] };
-      return (json.commits ?? []).map((c) => ({ sha: c.sha, message: c.commit.message, author: c.commit.author?.name ?? '', date: c.commit.author?.date ?? '', url: c.html_url }));
+      stream.on('end', () => rest && push(rest));
+    };
+    const push = (line: string) => {
+      if (!line.trim()) return;
+      tail.push(line);
+      if (tail.length > 15) tail.shift();
+      onLine(line);
+    };
+    feed(child.stdout!);
+    feed(child.stderr!);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeoutMs);
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolve();
+      const why = timedOut ? `arrêté après ${Math.round(timeoutMs / 60_000)} min` : `code ${code}`;
+      reject(new Error(`${cmd} ${args.slice(0, 2).join(' ')} a échoué (${why}) :\n${tail.join('\n').slice(-1500)}`));
+    });
+  });
+}
+
+/**
+ * The server-side build of CRM docs/PROVISION_AGENCY.md §8b, run from this container through the
+ * mounted Docker socket. The builder's config lives client-side (~/.docker/buildx), which a fresh
+ * container does not have: registering the same name with the same node name makes buildx reuse the
+ * host's running buildx_buildkit_<name>0 container (and its cache) instead of creating another one.
+ * BuildKit fetches the sources itself from the git URL, so this image needs no git.
+ */
+function realBuilder(o: { builder: string; context: string; timeoutMs: number }): NonNullable<Infra['builder']> {
+  const missingPlugin = (err: unknown) => /is not a docker command|unknown command "buildx"/i.test(String(err));
+  async function ensureBuilder(onLine: (line: string) => void) {
+    try {
+      await exec('docker', ['buildx', 'inspect', o.builder]).done;
+      return;
+    } catch (err) {
+      if (missingPlugin(err)) throw new Error('Le plugin docker buildx manque dans l’image de la Console (paquet docker-cli-buildx) : reconstruisez la Console.');
+    }
+    onLine(`builder « ${o.builder} » inconnu de ce conteneur : enregistrement (reprend le nœud buildx_buildkit_${o.builder}0 s’il tourne déjà)`);
+    // Same limits as the runbook: the build must not starve the agencies running on the same host.
+    await exec('docker', [
+      'buildx', 'create', '--name', o.builder, '--node', `${o.builder}0`, '--driver', 'docker-container',
+      '--driver-opt', 'network=host', '--driver-opt', 'memory=6g', '--driver-opt', 'cpu-quota=300000', '--driver-opt', 'cpu-period=100000',
+    ]).done;
+  }
+  return {
+    async has(ref) {
+      try {
+        await exec('docker', ['pull', '--quiet', ref]).done;
+        return true;
+      } catch (err) {
+        if (/manifest unknown|not found|does not exist|no such manifest/i.test(String(err))) return false;
+        throw err;
+      }
+    },
+    async build(input, onLine) {
+      if (!/^[0-9a-f]{40}$/.test(input.sha)) throw new Error(`commit invalide : ${input.sha}`);
+      await ensureBuilder(onLine);
+      const args = ['buildx', 'build', '--builder', o.builder, '--progress', 'plain', '--push', '-t', input.ref, '--build-arg', `GIT_SHA=${input.tag}`];
+      if (input.target) args.push('--target', input.target);
+      args.push(`${o.context}#${input.sha}`);
+      onLine(`$ docker ${args.join(' ')}`);
+      await execLines('docker', args, onLine, o.timeoutMs);
     },
   };
 }

@@ -25,6 +25,9 @@ export type Settings = {
   drillDay: number;
   healthFailuresBeforeAlert: number;
   centralCron: boolean;
+  /** Branch watched for new CRM versions, and how often (minutes, 0 = off). */
+  crmBranch?: string;
+  crmWatchMinutes?: number;
   consoleUrl: string;
   /** The Console's own database, for its nightly self-backup (from DATABASE_URL). */
   consoleDb?: DbTarget;
@@ -77,6 +80,8 @@ export function settingsFromConfig(config: Config, shared: Record<string, string
     drillDay: config.RESTORE_DRILL_DAY,
     healthFailuresBeforeAlert: config.HEALTH_FAILURES_BEFORE_ALERT,
     centralCron: config.CENTRAL_CRON,
+    crmBranch: config.CRM_BRANCH,
+    crmWatchMinutes: config.CRM_WATCH_MINUTES,
     consoleUrl: config.CONSOLE_URL.replace(/\/+$/, ''),
     consoleDb: dbTargetFromUrl(config.DATABASE_URL),
   };

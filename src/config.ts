@@ -44,6 +44,18 @@ const Env = z.object({
   /** Read-only GitHub token and repo used to draft release notes from commits (empty = write notes by hand). */
   GITHUB_TOKEN: optional,
   GITHUB_REPO: z.string().default('odoklein/captainprospect-crm'),
+
+  // ---- new CRM versions: watch the branch, build the images on this server, roll out ----
+  /** Branch whose new commits show up as "Nouvelle version disponible". */
+  CRM_BRANCH: z.string().trim().min(1).default('main'),
+  /** Minutes between two looks at the branch head (0 = off). Without GITHUB_TOKEN GitHub allows 60 calls/h. */
+  CRM_WATCH_MINUTES: z.coerce.number().int().min(0).max(1440).default(5),
+  /** buildx builder that builds the CRM images (CRM docs/PROVISION_AGENCY.md §8b); registered in this container if missing. */
+  BUILD_BUILDER: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/).default('capped'),
+  /** Where BuildKit fetches the sources (a git URL; #<sha> is appended). Default: https://github.com/<GITHUB_REPO>.git */
+  BUILD_CONTEXT: optional,
+  /** A build still running after this is stopped and failed. */
+  BUILD_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(240).default(60),
   PROVISION_REGISTRY_USER: optional,
   PROVISION_REGISTRY_TOKEN: optional,
   PROVISION_DOCKER_NETWORK: optional,

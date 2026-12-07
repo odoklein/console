@@ -477,3 +477,26 @@ details[open] summary { margin-bottom: 12px; }
 
 .roles-legend { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
 .row-tight { display: inline-flex; gap: 6px; align-items: center; }
+/* ---------- new CRM versions (fleet note, Versions, build page) ---------- */
+.notice-info { background: var(--info-soft); color: var(--info); border-left-color: var(--info); }
+.notice-accent { background: var(--solar-soft); color: var(--text); border-color: color-mix(in srgb, var(--solar) 35%, transparent); border-left-color: var(--solar); }
+.version-note { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+.version-note-text { min-width: 0; flex: 1 1 320px; display: grid; gap: 3px; }
+.version-note-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.version-note code, .page-head h1 code { font-size: 0.92em; }
+.badge-info { background: var(--info); color: #fff; }
+.badge-spin { width: 14px; height: 14px; min-width: 0; padding: 0; font-size: 0; background: none; border: 2px solid var(--info); border-top-color: transparent; animation: spin 0.9s linear infinite; }
+.redeploy { margin-bottom: 18px; }
+.redeploy > summary { cursor: pointer; font-weight: 600; margin: 4px 0 12px; color: var(--muted); }
+.redeploy > summary:hover { color: var(--text); }
+.checklist-compact .step { padding: 5px 0; gap: 10px; }
+.checklist-compact .step:not(:last-child)::after { left: 10px; top: 28px; bottom: -4px; }
+.checklist-compact .step-icon { width: 22px; height: 22px; font-size: 11px; }
+.checklist-compact .step-body { padding-top: 1px; font-size: 13.5px; }
+.rollout-agencies { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.rollout-agency { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 14px; }
+.rollout-agency-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rollout-agency .checklist { margin-top: 8px; }
+.commit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.commit-list li { overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .badge-spin { animation: none; } }

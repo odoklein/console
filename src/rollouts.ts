@@ -100,22 +100,26 @@ export async function stopRollout(p: Platform, id: string): Promise<boolean> {
 
 export type RolloutItem = { agencyId: string; name: string; slug: string; state: 'todo' | 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'skipped'; jobId: string | null };
 
+/** One line per agency of a rollout, in order, with the state of its upgrade job. */
+export async function rolloutItems(p: Platform, r: Rollout): Promise<RolloutItem[]> {
+  const jobs = await p.sql<{ id: string; agencyId: string; status: Job['status'] }[]>`
+    SELECT DISTINCT ON (agency_id) id, agency_id, status FROM jobs WHERE params->>'rolloutId' = ${r.id} ORDER BY agency_id, created_at DESC`;
+  const byAgency = new Map(jobs.map((j) => [j.agencyId, j]));
+  const agencies = await p.sql<{ id: string; name: string; slug: string }[]>`SELECT id, name, slug FROM agencies WHERE id = ANY(${r.agencyIds}::uuid[])`;
+  const names = new Map(agencies.map((a) => [a.id, a]));
+  return r.agencyIds.map((agencyId, i): RolloutItem => {
+    const j = byAgency.get(agencyId);
+    const a = names.get(agencyId);
+    const state: RolloutItem['state'] = j ? j.status : i < r.position ? 'skipped' : 'todo';
+    return { agencyId, name: a?.name ?? '?', slug: a?.slug ?? '', state, jobId: j?.id ?? null };
+  });
+}
+
 /** The rollout to show on the fleet page: the running one, else the last one if it ended less than 24 h ago. */
 export async function rolloutForFleet(p: Platform, now: Date): Promise<{ rollout: Rollout; items: RolloutItem[] } | null> {
   const [r] = await p.sql<Rollout[]>`
     SELECT * FROM rollouts WHERE status = 'running' OR finished_at > ${new Date(now.getTime() - 86_400_000)}
     ORDER BY (status = 'running') DESC, created_at DESC LIMIT 1`;
   if (!r) return null;
-  const jobs = await p.sql<{ id: string; agencyId: string; status: Job['status'] }[]>`
-    SELECT DISTINCT ON (agency_id) id, agency_id, status FROM jobs WHERE params->>'rolloutId' = ${r.id} ORDER BY agency_id, created_at DESC`;
-  const byAgency = new Map(jobs.map((j) => [j.agencyId, j]));
-  const agencies = await p.sql<{ id: string; name: string; slug: string }[]>`SELECT id, name, slug FROM agencies WHERE id = ANY(${r.agencyIds}::uuid[])`;
-  const names = new Map(agencies.map((a) => [a.id, a]));
-  const items = r.agencyIds.map((agencyId, i): RolloutItem => {
-    const j = byAgency.get(agencyId);
-    const a = names.get(agencyId);
-    const state: RolloutItem['state'] = j ? j.status : i < r.position ? 'skipped' : 'todo';
-    return { agencyId, name: a?.name ?? '?', slug: a?.slug ?? '', state, jobId: j?.id ?? null };
-  });
-  return { rollout: r, items };
+  return { rollout: r, items: await rolloutItems(p, r) };
 }

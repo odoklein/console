@@ -173,6 +173,7 @@ export const AUDIT_FAMILIES: { value: string; label: string }[] = [
   { value: 'agency.', label: 'Création d’agence' },
   { value: 'keys.', label: 'Clés des agences' },
   { value: 'rollout.', label: 'Mises à jour de la flotte' },
+  { value: 'build.', label: 'Versions et constructions' },
   { value: 'backup.', label: 'Téléchargements de sauvegardes' },
   { value: 'export.', label: 'Téléchargements d’exports' },
   { value: 'console.', label: 'Sauvegardes de la Console' },

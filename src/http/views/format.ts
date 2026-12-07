@@ -86,6 +86,10 @@ const AUDIT_LABELS: Record<string, string> = {
   'reauth.failed': 'Mot de passe de confirmation erroné',
   'rollout.start': 'Mise à jour de la flotte lancée',
   'rollout.stop': 'Mise à jour de la flotte arrêtée',
+  'build.start': 'Version construite et déployée (lancement)',
+  'build.only': 'Version construite (sans déploiement)',
+  'build.dismiss': 'Version ignorée',
+  'build.check': 'Recherche de nouvelle version',
   'console.backup': 'Sauvegarde de la Console lancée',
   'console.download': 'Sauvegarde de la Console téléchargée',
   'agency.create': 'Agence créée',
@@ -104,6 +108,11 @@ export function auditLabel(action: string): string {
 
 /** What to do when a step fails, in plain words, next to the error. */
 export const STEP_HINTS: Record<string, string> = {
+  'image-check': 'Le registre ne répond pas. Vérifiez que le conteneur local-registry (127.0.0.1:5000) tourne sur le serveur et que la Console voit Docker, puis relancez.',
+  'image-migrate': 'La construction a échoué : le journal de construction ci-dessous montre l’erreur (souvent une erreur de code dans ce commit, ou le builder « capped » arrêté). Corrigez, poussez un nouveau commit ou relancez.',
+  'image-runtime': 'La construction a échoué : le journal ci-dessous montre l’erreur (le plus souvent « npm run build » : une erreur de code ou de types dans ce commit). Corrigez et poussez un nouveau commit, ou relancez si c’était passager (mémoire, réseau).',
+  'image-verify': 'Les images ont été construites mais le démon Docker ne les trouve pas dans le registre. Vérifiez PROVISION_IMAGE_REPO et le registre local, puis relancez.',
+  rollout: 'Le déploiement n’a pas pu démarrer (souvent : une autre mise à jour de la flotte est en cours). Attendez sa fin ou arrêtez-la sur la page Agences, puis relancez.',
   database: 'Le serveur Postgres n’accepte pas la création. Vérifiez PROVISION_PG_ADMIN_URL (droits CREATEROLE et CREATEDB), puis relancez.',
   storage: 'MinIO refuse la création du bucket ou de la clé. Vérifiez les accès MinIO et l’alias mc, puis relancez.',
   migrate: 'Les migrations n’ont pas pu tourner. Vérifiez que l’image de migration existe pour cette version et que la Console voit Docker et le réseau Postgres.',

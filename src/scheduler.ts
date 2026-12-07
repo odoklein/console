@@ -4,10 +4,12 @@
 //   - nightly backups, retention purge, stale-backup alert;
 //   - monthly restore drill;
 //   - nightly backup of the Console's own database; off-site copy of every encrypted backup;
-//   - re-check of custom domains waiting for their DNS record.
+//   - re-check of custom domains waiting for their DNS record;
+//   - a look at the CRM branch for a new commit to offer ("Nouvelle version disponible", src/builds.ts).
 // Each piece is an exported function of (platform, now) so the tests can drive time.
 
 import { listAgencies, readState, type Agency } from './agencies.ts';
+import { watchPass } from './builds.ts';
 import { healthReason } from './health-reason.ts';
 import { openAlert, resolveAlert } from './alerts.ts';
 import { cronMatches, parseCron } from './cron.ts';
@@ -326,6 +328,7 @@ export async function tick(p: Platform, now: Date): Promise<Promise<void>[]> {
     ['backups', () => backupPass(p, now)],
     ['domains', () => domainPass(p, now)],
     ['offsite', () => offsitePass(p, now)],
+    ['versions', () => watchPass(p, now)],
   ] as const) {
     try {
       await pass();

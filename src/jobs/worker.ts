@@ -1,3 +1,4 @@
+import { runBuildOnce } from '../builds.ts';
 import { errorFields, log } from '../log.ts';
 import type { Platform } from '../platform.ts';
 import { rolloutAfterJob } from '../rollouts.ts';
@@ -18,28 +19,36 @@ export async function runOnce(p: Platform): Promise<boolean> {
 
 export function startWorker(p: Platform, opts: { concurrency: number; idleMs?: number }) {
   let stopping = false;
-  let wake: (() => void) | null = null;
+  const sleepers = new Set<() => void>();
   const idleMs = opts.idleMs ?? 2_000;
 
-  async function loop(n: number) {
+  async function loop(name: string, once: () => Promise<boolean>) {
     while (!stopping) {
       let worked = false;
       try {
-        worked = await runOnce(p);
+        worked = await once();
       } catch (err) {
-        log.error('worker.error', { slot: n, ...errorFields(err) });
+        log.error('worker.error', { loop: name, ...errorFields(err) });
       }
-      if (!worked && !stopping) await new Promise<void>((r) => ((wake = r), setTimeout(r, idleMs)));
+      if (!worked && !stopping)
+        await new Promise<void>((r) => {
+          const wake = () => (sleepers.delete(wake), r());
+          sleepers.add(wake);
+          setTimeout(wake, idleMs);
+        });
     }
   }
-  const loops = Array.from({ length: opts.concurrency }, (_, i) => loop(i));
+  const loops = Array.from({ length: opts.concurrency }, (_, i) => loop(`jobs-${i}`, () => runOnce(p)));
+  // Image builds get their own loop: a 15-minute build must not hold a slot the rollout's upgrades need.
+  loops.push(loop('builds', () => runBuildOnce(p)));
+  const wakeAll = () => {
+    for (const wake of [...sleepers]) wake();
+  };
   return {
-    kick() {
-      wake?.();
-    },
+    kick: wakeAll,
     async stop() {
       stopping = true;
-      wake?.();
+      wakeAll();
       await Promise.all(loops);
     },
   };

@@ -48,6 +48,7 @@ and a drift check between `src/provision/` and the CRM's `scripts/provision-agen
 | **Own domain** | The agency starts on the platform address; the Console re-checks the CNAME every 5 minutes and switches by itself (Dokploy domain, proxy route, `NEXTAUTH_URL`, brand `appUrl`). |
 | **Fleet** | Name, address, state, health, version, seats used/included, storage, last backup. |
 | **Upgrade** | Per agency, or for the fleet as a *rollout*: one agency at a time in the chosen order, stopping at the first failure (retrying that agency's job resumes it), progress on the fleet page. Pre-upgrade backup → migrations with the new migrate image → redeploy → health. If the new version does not come up, the previous image is redeployed automatically (migrations stay: additive rule). If that also fails, an alert is opened. |
+| **New versions** | Every 5 minutes the Console looks at the CRM's `main` (`CRM_BRANCH`); a new commit shows up as **« Nouvelle version disponible »** on the fleet page (and a dot on **Versions**) with the commits since the version the agencies run. **Reconstruire et déployer** (one click from the note, or with the agencies and order chosen on the version's page) builds `<repo>-migrate:<sha8>` then `<repo>:<sha8>` on the server with the capped buildx builder (BuildKit fetches the commit from GitHub), checks both can be pulled, then starts the fleet rollout above (demo first). Images already in the registry are not rebuilt. One build at a time; the version's page shows each step, the build log and every agency's upgrade live. A failed build touches no agency, opens an alert, and **Relancer** keeps what is done. |
 | **Backups** | Nightly `pg_dump -Fc` of every agency to `BACKUP_BUCKET`, **encrypted** (AES-256-GCM, key derived from `CONSOLE_ENCRYPTION_KEY`; `npm run backup:decrypt` reads a copy without the Console), manual backups, 30-day retention (the newest is always kept), final backups kept 90 days. Exports are encrypted the same way. Download (decrypted) from the agency page. |
 | **Off-site** | Every encrypted backup and export is copied to `OFFSITE_S3_*` (Backblaze B2, EU); a copy missing after 6 h opens an alert. |
 | **Plateforme** | The Console's own database is dumped nightly (encrypted, off-site, same retention); alert after 36 h without one. |
@@ -76,6 +77,11 @@ One application from this folder's `Dockerfile`, its own Postgres 17 (never an a
 - **Network:** the Console must reach the Postgres cluster (pg_dump, CREATE DATABASE), MinIO,
   Dokploy's API and every agency over HTTPS.
 - **Registry login** for `docker run` of private images: `docker login ghcr.io` on the host.
+- **Builds** (Versions page): the image carries `docker buildx`; the builder named `BUILD_BUILDER` (`capped`,
+  CRM `docs/PROVISION_AGENCY.md` §8b) is registered in the container on first use and reuses the host's
+  running `buildx_buildkit_capped0` node (3 CPUs, 6 GB, host network, so it pushes to `127.0.0.1:5000`).
+  `PROVISION_IMAGE_REPO` must be the registry the agencies pull from (`127.0.0.1:5000/captainprospect-crm`).
+  The repo is public, so `GITHUB_TOKEN` is optional (it only raises GitHub's rate limit).
 - Domain: e.g. `console.<platform-domain>`, HTTPS (cookies are `Secure` when `CONSOLE_URL` is https).
 - First operator: `npm run operator:create` in the container's terminal.
 
